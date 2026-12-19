@@ -138,7 +138,83 @@ public final class RenderHarness {
         remoteSteps();
         diagnoseSteps();
         leakSteps();
+        carrySteps();
         onlySteps();
+    }
+
+    // Carrying as with Carry On (API 9, "only carry"): a second player is carried in the first one's arms, both drawn
+    // with the same model; the carried one is held where FuturaModels.CARRY_ON_RIDER says.
+    private static final int CARRIED_ID = -4244;
+    private EntityOtherPlayerMP carried;
+
+    private void carrySteps() {
+        String[][] models = { { "default", "default" }, { "jk", "wine_fox/07_jk" }, { "sta", "wine_fox/08_sta" },
+            { "steve", "misc/2_steve" }, { "alex", "misc/1_alex" } };
+        for (String[] m : models) {
+            step("carry-" + m[0] + "-front", () -> carryStep(m[1], 180));
+            step("carry-" + m[0] + "-right", () -> carryStep(m[1], 135));
+            step("carry-" + m[0] + "-left", () -> carryStep(m[1], 225));
+        }
+        step("carry-end", () -> {
+            carryRemove();
+            removeFake();
+        });
+    }
+
+    private void carryStep(String builtin, float yaw) {
+        Minecraft mc = Minecraft.getMinecraft();
+        fakeItem(false, null, false, yaw);
+        PlayerModels.INSTANCE.use(builtin);
+        if (carried == null) {
+            carried = new EntityOtherPlayerMP(mc.theWorld, new GameProfile(java.util.UUID.randomUUID(), "carried"));
+            mc.theWorld.addEntityToWorld(CARRIED_ID, carried);
+        }
+        com.akashic.futura.api.FuturaModels.setCarryOn(fake, "player");
+        com.akashic.futura.api.FuturaModels.setCarryOn(carried, "princess");
+        carryHold();
+        lookFrom(0.5, 1.2, 0, 0, 12);
+        atShot = () -> report(
+            "carry " + builtin
+                + " yaw "
+                + yaw
+                + ": carrier plays "
+                + com.akashic.futura.api.FuturaModels.playingAnimation(fake, "player.carry_on")
+                + ", carried plays "
+                + com.akashic.futura.api.FuturaModels.playingAnimation(carried, "player.vehicle")
+                + ", rider at "
+                + java.util.Arrays.toString(com.akashic.futura.api.FuturaModels.CARRY_ON_RIDER));
+    }
+
+    /** Holds the carried player where the API says, facing the way the carrier faces; every tick. */
+    private void carryHold() {
+        if (carried == null || fake == null) {
+            return;
+        }
+        float[] rider = com.akashic.futura.api.FuturaModels.CARRY_ON_RIDER;
+        float yaw = fakeYaw;
+        double feet = fake.posY - fake.yOffset;
+        double x = fake.posX - Math.sin(Math.toRadians(yaw)) * rider[1];
+        double z = fake.posZ + Math.cos(Math.toRadians(yaw)) * rider[1];
+        double y = feet + rider[0] + carried.yOffset;
+        carried.setPositionAndRotation(x, y, z, yaw, 0);
+        carried.prevPosX = carried.lastTickPosX = x;
+        carried.prevPosY = carried.lastTickPosY = y;
+        carried.prevPosZ = carried.lastTickPosZ = z;
+        carried.renderYawOffset = carried.prevRenderYawOffset = yaw;
+        carried.rotationYawHead = carried.prevRotationYawHead = yaw;
+        fake.renderYawOffset = fake.prevRenderYawOffset = yaw;
+        fake.rotationYawHead = fake.prevRotationYawHead = yaw;
+    }
+
+    private void carryRemove() {
+        if (carried != null) {
+            com.akashic.futura.api.FuturaModels.setCarryOn(carried, null);
+            Minecraft.getMinecraft().theWorld.removeEntityFromWorld(CARRIED_ID);
+            carried = null;
+        }
+        if (fake != null) {
+            com.akashic.futura.api.FuturaModels.setCarryOn(fake, null);
+        }
     }
 
     // Memory ("only leak"): 30 other players come into view with a model and leave; after a GC none of them may stay
@@ -1771,6 +1847,7 @@ public final class RenderHarness {
         applyKeys();
         itemTick();
         replHold();
+        carryHold();
         fishTick();
         elytraTick();
         armorTick();

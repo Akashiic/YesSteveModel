@@ -139,7 +139,12 @@ final class PlayerInputsAdapter {
         }
         s.passengerId = p.riddenByEntity == null ? null : entityId(p.riddenByEntity);
         String posture = com.akashic.futura.anim.Postures.of(s.external);
-        if (!s.riding && com.akashic.futura.anim.Postures.sits(posture)) {
+        if (!s.riding
+            && com.akashic.futura.anim.CarryOnStates.carried(com.akashic.futura.anim.CarryOnStates.of(s.external))) {
+            s.riding = true; // in someone's arms (API 9), held there by the caller: the vehicle controller's
+            s.vehicleKind = PlayerInputs.VehicleKind.OTHER; // carryon:princess
+            s.riderSits = true;
+        } else if (!s.riding && com.akashic.futura.anim.Postures.sits(posture)) {
             s.riding = true; // a seat that is no entity: the vehicle controller's "sit"
             s.vehicleKind = PlayerInputs.VehicleKind.OTHER;
             s.riderSits = true;

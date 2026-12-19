@@ -33,9 +33,10 @@ public final class FuturaModels {
      * Raised when a method is added; 1: the methods below; 2: {@link #modelKey}; 3: external states
      * ({@link #setExternalState}, {@link #externalState}), {@link #hasAnimation} and {@link #playingAnimation}; 4:
      * the rod ({@link #FISHING_STATE}, {@link #FISHING_TENSION}, {@link #fishingPhase}); 5: {@link #setArmPose}; 6:
-     * {@link #setBonePose} and {@link #setScreenDraw}.
+     * {@link #setBonePose} and {@link #setScreenDraw}; 7: {@link #setPosture}; 8: {@link #CARRIER}; 9:
+     * {@link #setCarryOn}.
      */
-    public static final int API_VERSION = 8;
+    public static final int API_VERSION = 9;
 
     /**
      * External state (API 3): any value while the player's main hand holds a SlashBlade-style blade. The model then
@@ -214,6 +215,34 @@ public final class FuturaModels {
             : "lie".equals(posture) ? com.akashic.futura.anim.Postures.lie(headYaw) : null;
         return setExternalState(player, com.akashic.futura.anim.Postures.KEY, value);
     }
+
+    /**
+     * API 9: carrying as YSM plays it with the mod Carry On (there is no Carry On on 1.7.10: a mod that carries says
+     * so here). {@code "player"}, {@code "entity"} or {@code "block"}: the player carries a player, a mob or a block
+     * in his arms; his model plays its {@code carryon:player} ({@code carryon:entity}, {@code carryon:block}) over
+     * the walk, so he walks with his arms full. {@code "princess"}: the player is carried in someone's arms; his model
+     * plays its {@code carryon:princess}, as a rider. Models without these animations play the default model's. Null
+     * or anything else clears it. It is the external state {@code carry_on} ({@code anim/CarryOnStates}).
+     *
+     * <p>
+     * Placing the one who is carried is the caller's: {@code carryon:princess} is made for a model drawn where
+     * {@link #CARRY_ON_RIDER} says, facing the way the carrier's body faces.
+     *
+     * @return false when not accepted (see {@link #setExternalState})
+     */
+    public static boolean setCarryOn(EntityPlayer player, String type) {
+        return setExternalState(
+            player,
+            com.akashic.futura.anim.CarryOnStates.KEY,
+            com.akashic.futura.anim.CarryOnStates.value(type));
+    }
+
+    /**
+     * API 9: where a model that plays {@code carryon:princess} is drawn, from the feet of whoever carries him, in
+     * blocks: up, and forward along the way his body faces (the back and the knees on the forearms of
+     * {@code carryon:player}).
+     */
+    public static final float[] CARRY_ON_RIDER = com.akashic.futura.anim.CarryOnStates.rider();
 
     /**
      * API 4: what the player's rod is doing as his model plays it: {@code none} (no rod), {@code ready} (in hand, the
