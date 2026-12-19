@@ -23,6 +23,8 @@ public final class DefaultAnimations {
     private static AnimationLibrary firstPerson;
     /** The default model's projectile and vehicle animations by target domain ({@link ReplacementTarget#domain}). */
     private static Map<String, AnimationLibrary> replacements = Collections.emptyMap();
+    /** The default model's {@code height_scale}: its animations' positions are in its pixels at this size. */
+    private static float heightScale = 0.7f;
     private static boolean attempted;
     private static IOException failure;
 
@@ -35,6 +37,7 @@ public final class DefaultAnimations {
             try {
                 LoadedModel model = ModelLoader.load(new ClasspathModelSource(BASE));
                 ClipCompiler compiler = new ClipCompiler();
+                heightScale = model.heightScale;
                 library = AnimationLibrary.of(model, null, compiler);
                 firstPerson = AnimationLibrary.ofFirstPerson(model, null, compiler);
                 Map<String, AnimationLibrary> byDomain = new HashMap<>();
@@ -65,6 +68,12 @@ public final class DefaultAnimations {
     public static synchronized AnimationLibrary replacementLibrary(String domain) {
         library();
         return replacements.get(domain);
+    }
+
+    /** The default model's {@code height_scale} (0.7 until it is read). */
+    public static synchronized float heightScale() {
+        library();
+        return heightScale;
     }
 
     /** Why {@link #library()} returned null, if it did. */

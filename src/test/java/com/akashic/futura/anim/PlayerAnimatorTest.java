@@ -168,6 +168,7 @@ class PlayerAnimatorTest {
                 "player.use",
                 "player.fishing", // ours, not upstream (FishingStates)
                 "player.passenger",
+                "player.carry_on",
                 "player.cap",
                 "player.parallel_0",
                 "player.armor_head"),

@@ -58,6 +58,13 @@ public final class ModelAnimations implements AnimationPlayer.BoneIndex {
     /** Bones of the {@code Head} locator group ({@code Head}, {@code Head2}...), which follow the look. */
     final int[] headBones;
     final float[] initialRotations;
+    /**
+     * What the positions of the default model's {@code carryon:princess} are multiplied by on this model, when it has
+     * none of its own ({@link CarryOnStates#princessScale}); 1 otherwise.
+     */
+    float princessScale = 1f;
+    /** The {@code Root} bone, or -1. */
+    final int root;
 
     private ModelAnimations(BakedGeometry geometry, AnimationLibrary library, String originVer, boolean firstPerson,
         Map<String, ControllerData> controllers, ModelFunctions functions) {
@@ -110,6 +117,7 @@ public final class ModelAnimations implements AnimationPlayer.BoneIndex {
             headBones[i] = heads.get(i);
         }
         this.initialRotations = init;
+        this.root = geometry.indexOf("Root");
     }
 
     /** Compiles a model with the built-in default model's animations as fallback (none for the default itself). */
@@ -123,13 +131,18 @@ public final class ModelAnimations implements AnimationPlayer.BoneIndex {
      * @param compiler compiles the clips (tests stub Molang through it)
      */
     public static ModelAnimations compile(LoadedModel model, AnimationLibrary fallback, ClipCompiler compiler) {
-        return new ModelAnimations(
+        ModelAnimations animations = new ModelAnimations(
             model.main,
             AnimationLibrary.of(model, fallback, compiler),
             model.manifest.properties.originVer,
             false,
             ControllerData.compile(model.controllers, compiler.parser()),
             ModelFunctions.compile(model.functions, compiler.parser()));
+        AnimationLibrary.Resolution princess = animations.library.resolve(CarryOnStates.PRINCESS_ANIMATION);
+        if (princess != null && princess.fallback) {
+            animations.princessScale = CarryOnStates.princessScale(DefaultAnimations.heightScale(), model.heightScale);
+        }
+        return animations;
     }
 
     /**

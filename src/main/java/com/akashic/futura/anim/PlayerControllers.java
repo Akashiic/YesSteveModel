@@ -4,9 +4,9 @@
  * src/main/java/com/elfmcys/ysm/client/animation/predicate/ (VehiclePredicate, PlayerMainPredicate, MainhandPredicate,
  * OffhandPredicate, SwingPredicate, UsePredicate, PassengerPredicate, CapPredicate, ParallelPredicate,
  * ArmorPredicate, IAnimationPredicate.playCompatAnimation), Apache License 2.0.
- * Changes: Minecraft reads go through PlayerInputs; mod compat controllers and predicates (ParCool, Carry On, TaCZ,
- * Superb Warfare, Iron's Spells, Create, SWEM) and the GUI-only controllers are not ported (SlashBlade is, in
- * SlashBladeStates, fed by external states).
+ * Changes: Minecraft reads go through PlayerInputs; mod compat controllers and predicates (ParCool, TaCZ, Superb
+ * Warfare, Iron's Spells, Create, SWEM) and the GUI-only controllers are not ported (SlashBlade is, in
+ * SlashBladeStates, and Carry On is, in CarryOnStates, both fed by external states).
  */
 package com.akashic.futura.anim;
 
@@ -26,7 +26,7 @@ import com.akashic.futura.format.pojo.animation.LoopType;
  * pre_swing*  swing (0 s)  post_swing*
  * pre_use*  use (0.1 s)  post_use*
  * fishing (per phase; not upstream, see FishingStates)
- * passenger (0.1 s)  cap (0 s)  parallel_* (0 s, additive rotation)  armor_mainhand..head (0 s)
+ * passenger (0.1 s)  carry_on (0.1 s)  cap (0 s)  parallel_* (0 s, additive rotation)  armor_mainhand..head (0 s)
  * </pre>
  *
  * Every controller but {@code cap} is a {@link HybridController}: a Bedrock controller of the same name in the model's
@@ -65,6 +65,7 @@ public final class PlayerControllers {
         b.multi("post_use");
         b.hybrid(FISHING, FishingStates.Phase.WAIT.transitionSeconds, false, c -> fishing(a, c));
         b.hybrid(CATEGORY + ".passenger", 0.1f, false, c -> passenger(a, c));
+        b.hybrid(CATEGORY + ".carry_on", 0.1f, false, c -> carryOn(a, c));
         b.coded(CAP, 0, false, c -> cap(a, c));
         for (Map.Entry<String, String> e : m.parallel.entrySet()) {
             String anim = e.getValue();
@@ -138,6 +139,10 @@ public final class PlayerControllers {
         PlayerInputs in = a.inputs;
         if (!in.isRiding()) {
             return PlayState.STOP;
+        }
+        if (CarryOnStates.carried(in.externalState(CarryOnStates.KEY))) {
+            c.setAnimation(CarryOnStates.PRINCESS_ANIMATION, LoopType.LOOP); // in someone's arms (API 9)
+            return PlayState.CONTINUE;
         }
         String name = a.model.conditions.vehicle.test(in.vehicleId(), in.vehicleTags());
         if (!name.isEmpty()) {
@@ -298,6 +303,23 @@ public final class PlayerControllers {
     }
 
     /** {@code PassengerPredicate}: only {@code passenger$<id>} / {@code passenger#<tag>} names. */
+    /**
+     * {@code CarryOnPredicate}: what the player carries ({@link CarryOnStates}, API 9), looping over the walk; not
+     * while swimming or gliding.
+     */
+    static PlayState carryOn(PlayerAnimator a, CodedController c) {
+        PlayerInputs in = a.inputs;
+        if (in.isSwimming() || in.isFallFlying()) {
+            return PlayState.STOP;
+        }
+        String name = CarryOnStates.carrying(in.externalState(CarryOnStates.KEY));
+        if (name == null) {
+            return PlayState.STOP;
+        }
+        c.setAnimation(name, LoopType.LOOP);
+        return PlayState.CONTINUE;
+    }
+
     static PlayState passenger(PlayerAnimator a, CodedController c) {
         String passenger = a.inputs.passengerId();
         if (passenger == null) {

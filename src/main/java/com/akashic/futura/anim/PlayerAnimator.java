@@ -568,6 +568,15 @@ public final class PlayerAnimator {
             p[o + 7] = c[o + 7];
             p[o + 8] = c[o + 8];
         }
+        if (model.princessScale != 1f && model.root >= 0
+            && inputs.isRiding()
+            && CarryOnStates.carried(inputs.externalState(CarryOnStates.KEY))) {
+            // the default model's carryon:princess on a model of another size (CarryOnStates.princessScale)
+            int o = model.root * BonePose.FLOATS;
+            p[o + 3] *= model.princessScale;
+            p[o + 4] *= model.princessScale;
+            p[o + 5] *= model.princessScale;
+        }
         // the head follows the look by code, on top of the animation (2.x CustomHumanoidEntity.codeAnimation)
         float pitch = headPitch * AnimMath.DEG_TO_RAD;
         float yaw = netHeadYaw * AnimMath.DEG_TO_RAD;
