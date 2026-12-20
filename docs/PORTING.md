@@ -1057,6 +1057,45 @@ jogador chegando depois do primeiro desenho (ele aparece com a textura do modelo
 (as pálpebras e pupilas do Steve/Alex leem a faixa x56–64/y0–8 da skin, vazia numa skin normal: o piscar não aparece) e
 a capa (não desenhada, como nos outros modelos); o botão novo do seletor (não fotografado).
 
+### Skin por padrão em servidor offline e o Steve do modpack (protocolo 5)
+
+Relato do Gabriel (TEOF, Velocity com backend offline): jogador novo entrava com o Steve/Alex de roupa do YSM e só
+ficava com a skin dele depois de clicar em **Usar minha skin**; pirata nem assim. Duas causas, vistas nos arquivos:
+
+1. O modpack TEOF 7.1 traz `.minecraft/config/futura3d-client.properties` com `model=builtin:misc/2_steve` (a escolha
+   local de quem montou o pack). Todo cliente novo mandava isso como "escolha salva" ao entrar, e o servidor guardava:
+   dos 120 jogadores em `config/futura3d/players/` do servidor, 85 estavam no `misc/2_steve` e 11 no `misc/1_alex`.
+   Escolher o Steve/Alex embutido é usar a textura do modelo, não a skin.
+2. Pirata não tem `textures` no perfil (backend offline, sem SkinsRestorer no Crucible; 118 dos 120 UUIDs são offline),
+   e o jogador local no 1.7.10 nunca recebe as próprias propriedades do servidor. Sem skin, o modelo usava a textura
+   dele (a roupa do YSM).
+
+O que mudou:
+
+* **Servidor** (`ModelServer`, opção `resetStockSteveAlex`, padrão `true` em `config/futura3d/server.properties`):
+  a escolha salva do cliente (`Select` inicial) com `builtin:misc/2_steve` ou `builtin:misc/1_alex` é ignorada; e um
+  registro que tem um deles sem ter sido escolhido no seletor deste servidor (campo novo `stockKept`, gravado quando o
+  jogador escolhe ali) volta à skin própria **uma vez**, quando o jogador entra. O de um operador (`forced`) fica.
+* **Protocolo 5** (`S_SKIN` = 12, `Message.Skin`): o servidor manda a skin de cada jogador a todos os clientes que
+  falam 5, inclusive a do próprio jogador, ao entrar e no hello. Vem do perfil que o Crucible recebeu (encaminhamento do
+  proxy, SkinsRestorer no proxy); sem ela, `server/SkinLookup` busca na Mojang pelo nome (`api.mojang.com` e
+  `sessionserver.mojang.com`, numa thread só, com cache de 6 h por nome; opção `skinByName`, padrão `true`). Um pirata
+  com o nome de uma conta original fica com a skin dessa conta, como no SkinsRestorer. Só URLs de
+  `textures.minecraft.net/texture/<hash>` passam (`net/SkinTextures`), na codificação e na decodificação.
+* **Cliente** (`PlayerSkins`): a skin que o servidor mandou vem antes da do perfil; sem nenhuma, o jogador aparece com
+  a skin **Steve do Minecraft** (`textures/entity/steve.png`) no modelo Steve, como o vanilla, não mais com a textura
+  do modelo; também é o que aparece enquanto a skin baixa. Download que falhou é tentado de novo (até 4 vezes, a cada
+  20 s, 40 s...).
+* Cliente 5 com servidor 4, ou o contrário: a negociação de sempre cai para 4, sem `S_SKIN` (o cliente fica com o
+  perfil e o Steve).
+
+Testes: `SkinTexturesTest`, `SkinLookupTest`, `MessageCodecTest` (ida e volta, URL fora da Mojang recusada),
+`ModelServerTest` (`aSavedStockSteveOrAlexIsNotCarriedIn`, `aRecordStuckOnTheStockSteveGetsHisSkinBackOnce`,
+`skinsReachEveryClientTheirOwnIncluded`). **A checar no jogo**: a busca na Mojang a partir do servidor de produção
+(rede de saída dele; daqui `api.mojang.com` é bloqueado), o desenho da skin que chega pelo servidor, a skin Steve de
+quem não tem conta original, e se o Velocity encaminha `textures` ao backend. Fora do mod: tirar o
+`futura3d-client.properties` do modpack.
+
 ## Jogadores remotos: chão, voo e caminhada estimados
 
 Relato do teste: os outros jogadores com modelo YSM ficavam flutuando e deslizavam em vez de andar. Causa: no 1.7.10 o

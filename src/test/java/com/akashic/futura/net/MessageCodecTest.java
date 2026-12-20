@@ -173,6 +173,13 @@ class MessageCodecTest {
         assertThrows(
             IllegalArgumentException.class,
             () -> MessageCodec.encode(new Message.Access(true, true, Arrays.asList("builtin:../x"))));
+        String skinUrl = "https://textures.minecraft.net/texture/" + repeat('f', 64);
+        Message.Skin skin = (Message.Skin) roundTrip(new Message.Skin(new UUID(3, 4), skinUrl, true));
+        assertEquals(new Message.Skin(new UUID(3, 4), skinUrl, true), skin);
+        assertNull(((Message.Skin) roundTrip(new Message.Skin(new UUID(3, 4), null, false))).url);
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> MessageCodec.encode(new Message.Skin(new UUID(3, 4), "https://evil.example/skin.png", false)));
         Message.Sync sync = (Message.Sync) roundTrip(new Message.Sync(new UUID(5, 6), new float[] { 1, -2.5f, 0 }));
         assertArrayEquals(new float[] { 1, -2.5f, 0 }, sync.args);
         assertEquals(0, ((Message.SyncRequest) roundTrip(new Message.SyncRequest(new float[0]))).args.length);

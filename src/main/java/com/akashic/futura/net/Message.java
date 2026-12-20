@@ -187,6 +187,40 @@ public abstract class Message {
         }
     }
 
+    /** Version 5: a player's skin ({@link Protocol#S_SKIN}); {@code url} null: he has none. */
+    public static final class Skin extends Message {
+
+        public final UUID player;
+        /** A {@link SkinTextures#trusted} URL, or null. */
+        public final String url;
+        public final boolean slim;
+
+        public Skin(UUID player, String url, boolean slim) {
+            this.player = player;
+            this.url = url;
+            this.slim = slim;
+        }
+
+        @Override
+        public int type() {
+            return Protocol.S_SKIN;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (!(o instanceof Skin)) {
+                return false;
+            }
+            Skin k = (Skin) o;
+            return k.player.equals(player) && java.util.Objects.equals(k.url, url) && k.slim == slim;
+        }
+
+        @Override
+        public int hashCode() {
+            return player.hashCode() * 31 + (url == null ? 0 : url.hashCode());
+        }
+    }
+
     public static final class Emote extends Message {
 
         public final UUID player;

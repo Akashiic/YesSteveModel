@@ -9,6 +9,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
@@ -19,6 +21,7 @@ import com.akashic.futura.net.Message;
 import com.akashic.futura.net.ModelLimits;
 import com.akashic.futura.net.Protocol;
 import com.akashic.futura.net.Sha256;
+import com.akashic.futura.net.SkinTextures;
 
 /**
  * The server's side of the model protocol, without Minecraft: the repository, saved selections and grants, one
@@ -74,6 +77,18 @@ public final class ModelServer {
             java.util.Arrays.asList("builtin:misc/1_alex", "builtin:misc/2_steve"));
         /** How often permissions are checked again (a permission plugin can change them at any time). */
         public int permissionCheckTicks = 100;
+        /**
+         * A player whose profile has no skin (an offline-mode server without a skin plugin) gets the skin of the
+         * premium account with his name, looked up at Mojang. False: he keeps the Steve skin.
+         */
+        public boolean skinByName = true;
+        /**
+         * The built-in Steve and Alex ({@link #STOCK_LOOKS}) come with YSM's own textures, not the player's skin. A
+         * client's saved local choice of one of them is not taken on joining (a modpack shipped its
+         * {@code futura3d-client.properties} with Steve, so every new player wore it), and a record that holds one
+         * without it being picked on this server is set back to the player's own skin once, when he joins.
+         */
+        public boolean resetStockSteveAlex = true;
 
         /** Per player. */
         public int bytesPerSecond = 512 * 1024;
@@ -82,6 +97,10 @@ public final class ModelServer {
         public int maxQueuedFiles = 4096;
         public ModelLimits limits = new ModelLimits();
     }
+
+    /** The built-in Steve and Alex: the bodies of the default look, worn with YSM's textures when chosen. */
+    public static final java.util.Set<String> STOCK_LOOKS = Collections
+        .unmodifiableSet(new java.util.HashSet<>(java.util.Arrays.asList("misc/1_alex", "misc/2_steve")));
 
     /** Protocol errors from one player before his messages are ignored. */
     public static final int MAX_PROTOCOL_ERRORS = 32;
@@ -172,6 +191,28 @@ public final class ModelServer {
     private Permissions permissions = (player, node) -> false;
     private List<String> builtins;
     private long ticks;
+    /** Each online player's skin as clients are told it (absent: not known yet; url null: none). */
+    private final Map<UUID, Message.Skin> skins = new LinkedHashMap<>();
+    /** Skins found by the lookup thread, applied by {@link #tick}. */
+    private final ConcurrentLinkedQueue<Message.Skin> skinsFound = new ConcurrentLinkedQueue<>();
+    private SkinLookup skinLookup = SkinLookup.mojang();
+    private Executor skinWorker;
+    /** Lookup thread only: names already looked up, lower case, and when (a reconnect does not ask again). */
+    private final Map<String, CachedSkin> skinCache = new java.util.HashMap<>();
+
+    private static final class CachedSkin {
+
+        final SkinTextures.Skin skin;
+        final long at;
+
+        CachedSkin(SkinTextures.Skin skin, long at) {
+            this.skin = skin;
+            this.at = at;
+        }
+    }
+
+    /** A name's skin is looked up again after this long. */
+    private static final long SKIN_CACHE_MS = 6 * 60 * 60 * 1000L;
 
     /**
      * @param modelsDir  {@code config/futura3d/models}
@@ -276,15 +317,106 @@ public final class ModelServer {
     // ---- Players ----
 
     public void join(UUID player) {
+        join(player, null, null);
+    }
+
+    /**
+     * @param name     the player's name, for a skin lookup at Mojang when his profile has none
+     * @param textures his profile's {@code textures} property value (from the proxy or a skin plugin), or null
+     */
+    public void join(UUID player, String name, String textures) {
         sessions.put(player, new Session(settings.maxQueuedFiles));
-        store.get(player);
+        resetStockLook(player);
         drainStoreProblems();
         broadcastState(player);
+        SkinTextures.Skin skin = SkinTextures.parse(textures);
+        if (skin != null) {
+            setSkin(new Message.Skin(player, skin.url, skin.slim));
+        } else if (settings.skinByName && SkinLookup.validName(name)) {
+            lookUpSkin(player, name);
+        } else {
+            setSkin(new Message.Skin(player, null, false));
+        }
+    }
+
+    /** See {@link Settings#resetStockSteveAlex}. */
+    private void resetStockLook(UUID player) {
+        PlayerStore.Record r = store.get(player);
+        if (!settings.resetStockSteveAlex || r.forced
+            || r.stockKept
+            || r.builtin == null
+            || r.model != null
+            || !STOCK_LOOKS.contains(r.builtin)) {
+            return;
+        }
+        log.info("Model of " + player + ": builtin:" + r.builtin + " was not picked here, back to his own skin");
+        r.builtin = null;
+        r.texture = null;
+        r.chosen = true;
+        save(player);
     }
 
     public void leave(UUID player) {
         sessions.remove(player);
+        skins.remove(player);
         store.forget(player);
+    }
+
+    // ---- Skins ----
+
+    /** For tests: where skins are looked up, and on which thread (the default: Mojang, on a daemon thread). */
+    void setSkinLookup(SkinLookup lookup, Executor worker) {
+        this.skinLookup = lookup;
+        this.skinWorker = worker;
+    }
+
+    /** The skin clients were told for a player: absent while unknown, a null URL for none. */
+    public Message.Skin skinOf(UUID player) {
+        return skins.get(player);
+    }
+
+    private void lookUpSkin(UUID player, String name) {
+        if (skinWorker == null) {
+            skinWorker = Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "futura3d skin lookup");
+                t.setDaemon(true);
+                t.setPriority(Thread.MIN_PRIORITY);
+                return t;
+            });
+        }
+        SkinLookup lookup = skinLookup;
+        skinWorker.execute(() -> {
+            String key = name.toLowerCase(java.util.Locale.ROOT);
+            long now = System.currentTimeMillis();
+            CachedSkin cached = skinCache.get(key);
+            SkinTextures.Skin skin;
+            if (cached != null && now - cached.at < SKIN_CACHE_MS) {
+                skin = cached.skin;
+            } else {
+                try {
+                    skin = lookup.byName(name);
+                    skinCache.put(key, new CachedSkin(skin, now));
+                } catch (IOException | RuntimeException e) {
+                    // Mojang unreachable or rate limited: the Steve skin this time, the next join tries again.
+                    log.warn("Could not look up the skin of " + name + ": " + e);
+                    skin = cached == null ? null : cached.skin;
+                }
+            }
+            skinsFound.add(new Message.Skin(player, skin == null ? null : skin.url, skin != null && skin.slim));
+        });
+    }
+
+    /** Keeps a player's skin and tells every client that speaks skins (him too) when it changed. */
+    void setSkin(Message.Skin skin) {
+        if (!sessions.containsKey(skin.player) || skin.equals(skins.get(skin.player))) {
+            return;
+        }
+        skins.put(skin.player, skin);
+        for (Map.Entry<UUID, Session> e : sessions.entrySet()) {
+            if (e.getValue().hello && Protocol.hasSkins(e.getValue().version)) {
+                net.send(e.getKey(), skin);
+            }
+        }
     }
 
     public boolean hasMod(UUID player) {
@@ -314,6 +446,9 @@ public final class ModelServer {
         if (r != null) {
             applyReload(r);
         }
+        for (Message.Skin found; (found = skinsFound.poll()) != null;) {
+            setSkin(found); // ignored if he left meanwhile
+        }
         if (++ticks % Math.max(1, settings.permissionCheckTicks) == 0) {
             recheckAccess();
         }
@@ -337,6 +472,9 @@ public final class ModelServer {
     public void shutdown() {
         if (worker != null) {
             worker.shutdownNow();
+        }
+        if (skinWorker instanceof ExecutorService) {
+            ((ExecutorService) skinWorker).shutdownNow();
         }
     }
 
@@ -367,7 +505,9 @@ public final class ModelServer {
                 Message.Select select = (Message.Select) m;
                 if (select.initial) {
                     // The client's saved choice: only for a player the server knows nothing about.
-                    if (select.key != null && !hasSavedModel(from) && s.selects.take()) {
+                    if (select.key != null && !hasSavedModel(from)
+                        && !(settings.resetStockSteveAlex && isStockLook(select.key))
+                        && s.selects.take()) {
                         select(from, select.key, select.texture);
                     }
                     break;
@@ -436,6 +576,11 @@ public final class ModelServer {
             states.add(stateOf(player));
         }
         sendStates(from, states);
+        if (Protocol.hasSkins(h.version)) {
+            for (Message.Skin skin : skins.values()) {
+                net.send(from, skin);
+            }
+        }
     }
 
     /**
@@ -632,6 +777,10 @@ public final class ModelServer {
         return r.chosen || r.builtin != null || r.model != null;
     }
 
+    private static boolean isStockLook(String key) {
+        return key.startsWith(Protocol.BUILTIN) && STOCK_LOOKS.contains(key.substring(Protocol.BUILTIN.length()));
+    }
+
     /** A player's own choice from the picker. */
     boolean select(UUID player, String key, String texture) {
         PlayerStore.Record r = store.get(player);
@@ -660,6 +809,7 @@ public final class ModelServer {
         }
         r.forced = false;
         r.chosen = true;
+        r.stockKept = r.builtin != null && STOCK_LOOKS.contains(r.builtin);
         save(player);
         broadcastState(player);
         return true;

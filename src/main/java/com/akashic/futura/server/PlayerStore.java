@@ -40,6 +40,11 @@ public final class PlayerStore {
         public boolean chosen;
         /** Set by an operator: the model is used even if restricted and not granted. */
         public boolean forced;
+        /**
+         * The built-in Steve or Alex in this record was chosen in the picker (or kept by an operator), not carried in
+         * from a client's saved file: {@code ModelServer} leaves it alone (see {@code Settings.resetStockSteveAlex}).
+         */
+        public boolean stockKept;
         /** Names of the restricted models the player may select. */
         public List<String> grants = new ArrayList<>();
 
