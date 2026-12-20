@@ -16,14 +16,16 @@ public final class Protocol {
      * when a player starts tracking another. 3 adds the memory-only flag of catalog entries (models converted from
      * legacy {@code .ysm}); a server offers those models only to version-3 clients, and the owner of thrown
      * projectiles ({@link #S_PROJECTILE_OWNER}). 4 adds {@link #S_ACCESS}: which models, built-in ones included, the
-     * player may select (permission nodes), sent after the catalog and whenever it changes.
+     * player may select (permission nodes), sent after the catalog and whenever it changes. 5 adds {@link #S_SKIN}:
+     * each player's skin as the server knows it, so a client draws skins its own profiles lack (offline-mode servers,
+     * the local player's skin from a skin plugin).
      * <p>
      * Negotiation: the client says hello with its version; a server that speaks it (or any version from
      * {@link #MIN_VERSION} up) answers with that version and only sends what it has. A version-1 server answers a
      * version-2 hello with its own hello alone (version 1, no models), and the client says hello again with 1. Either
      * side never sends a message type the negotiated version lacks.
      */
-    public static final int VERSION = 4;
+    public static final int VERSION = 5;
     /** The oldest version this side still speaks. */
     public static final int MIN_VERSION = 1;
     /** The first version with roaming variables and {@code ysm.sync}. */
@@ -35,6 +37,8 @@ public final class Protocol {
     public static final int MEMORY_ONLY_VERSION = 3;
     /** The first version with {@link #S_ACCESS}. */
     public static final int ACCESS_VERSION = 4;
+    /** The first version with {@link #S_SKIN}. */
+    public static final int SKIN_VERSION = 5;
 
     /** Custom payloads in 1.7.10 cap at 32767 bytes (a client's {@code C17PacketCustomPayload} throws above it). */
     public static final int MAX_PAYLOAD = 32767;
@@ -86,6 +90,8 @@ public final class Protocol {
     public static final int MAX_SYNC_ARGS = 16;
     /** Model keys per {@link #S_ACCESS} message (each at most {@link #MAX_KEY_BYTES}: the message stays small). */
     public static final int MAX_ACCESS_KEYS = 192;
+    /** UTF-8 bytes of a skin URL ({@link SkinTextures#trusted}). */
+    public static final int MAX_SKIN_URL_BYTES = 256;
 
     // ---- Message types ----
 
@@ -112,6 +118,12 @@ public final class Protocol {
      * several messages, the first with {@code reset}. Choosing no model (the player's own skin) is always allowed.
      */
     public static final int S_ACCESS = 11;
+    /**
+     * Version 5: a player's skin (a {@code textures.minecraft.net} URL and the slim flag), or none: sent to everyone
+     * when the server learns it, and all of them after a hello. From the player's profile (the proxy's forwarding, a
+     * skin plugin) or, without one, looked up at Mojang by the player's name.
+     */
+    public static final int S_SKIN = 12;
 
     // Client to server
     public static final int C_HELLO = 64;
@@ -174,6 +186,11 @@ public final class Protocol {
     /** Whether the version takes {@link #S_ACCESS}. */
     public static boolean hasAccess(int version) {
         return version >= ACCESS_VERSION;
+    }
+
+    /** Whether the version takes {@link #S_SKIN}. */
+    public static boolean hasSkins(int version) {
+        return version >= SKIN_VERSION;
     }
 
     /** Whether the version keeps memory-only models out of the disk cache. */

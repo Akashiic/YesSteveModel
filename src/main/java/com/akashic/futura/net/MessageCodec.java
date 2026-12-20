@@ -43,6 +43,7 @@ import com.akashic.futura.model.ModelSource;
  * S_SYNC         uuid, u8 n, n × float
  * S_PROJECTILE_OWNER int entity id, uuid owner (version 3)
  * S_ACCESS       bool reset, bool lists unlocked, u8 n, n × str key (version 4; n at most MAX_ACCESS_KEYS)
+ * S_SKIN         uuid, nstr url (null: no skin; else SkinTextures.trusted), bool slim (version 5)
  * C_ROAMING      bool reset, u8 n, n × (str name, float value)
  * C_SYNC         u8 n, n × float
  * </pre>
@@ -184,6 +185,16 @@ public final class MessageCodec {
                     }
                     writeString(key, Protocol.MAX_KEY_BYTES, out);
                 }
+                break;
+            }
+            case Protocol.S_SKIN: {
+                Message.Skin k = (Message.Skin) m;
+                if (k.url != null && !SkinTextures.trusted(k.url)) {
+                    throw new IllegalArgumentException("Skin URL not on textures.minecraft.net: " + k.url);
+                }
+                writeUuid(k.player, out);
+                writeNullable(k.url, Protocol.MAX_SKIN_URL_BYTES, out);
+                out.writeBoolean(k.slim);
                 break;
             }
             case Protocol.C_ROAMING: {
@@ -424,6 +435,14 @@ public final class MessageCodec {
                     keys.add(key);
                 }
                 return new Message.Access(reset, listsUnlocked, keys);
+            }
+            case Protocol.S_SKIN: {
+                UUID player = readUuid(in);
+                String url = readNullable(in, Protocol.MAX_SKIN_URL_BYTES);
+                if (url != null && !SkinTextures.trusted(url)) {
+                    throw new ProtocolException("Skin URL not on textures.minecraft.net");
+                }
+                return new Message.Skin(player, url, readBool(in));
             }
             case Protocol.C_ROAMING: {
                 boolean reset = readBool(in);

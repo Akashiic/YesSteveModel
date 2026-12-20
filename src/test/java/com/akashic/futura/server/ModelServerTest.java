@@ -58,6 +58,8 @@ class ModelServerTest {
         final List<String> syncs = new ArrayList<>();
         final com.akashic.futura.net.ModelAccess access = new com.akashic.futura.net.ModelAccess();
         int accessMessages;
+        /** Skins heard: {@code [slim ]url}, or "none". */
+        final Map<UUID, String> skins = new HashMap<>();
 
         Client(UUID id) {
             this.id = id;
@@ -138,6 +140,11 @@ class ModelServerTest {
         public void access(boolean reset, boolean listsUnlocked, List<String> keys) {
             accessMessages++;
             access.apply(reset, listsUnlocked, keys);
+        }
+
+        @Override
+        public void skin(UUID p, String url, boolean slim) {
+            skins.put(p, url == null ? "none" : (slim ? "slim " : "") + url);
         }
 
         CatalogEntry entry(String name) {
@@ -519,13 +526,13 @@ class ModelServerTest {
     @Test
     void theSavedLocalChoiceOnlyFillsAnEmptyRecord() throws ModelServer.CommandError {
         Client ca = connect(a);
-        ca.send(new Message.Select("builtin:misc/1_alex", null, true));
+        ca.send(new Message.Select("builtin:wine_fox/18_wedding", null, true));
         deliver();
-        assertEquals("builtin:misc/1_alex", ca.keys.get(a));
+        assertEquals("builtin:wine_fox/18_wedding", ca.keys.get(a));
         // something is saved now: a later initial choice does not override it, nor an operator's
         ca.send(new Message.Select("builtin:default", null, true));
         deliver();
-        assertEquals("builtin:misc/1_alex", ca.keys.get(a));
+        assertEquals("builtin:wine_fox/18_wedding", ca.keys.get(a));
         server.set(a, "alex", null);
         deliver();
         ca.send(new Message.Select("builtin:default", null, true));
@@ -592,10 +599,141 @@ class ModelServerTest {
         assertTrue(ca.keys.containsKey(a));
 
         // a player the server never saw takes his client's saved choice (when allowed)
+        grantNode(b, "futura3d.playermodel.alex");
+        Client cb = connect(b);
+        run(200);
+        cb.send(new Message.Select(alex, null, true));
+        deliver();
+        assertEquals(alex, cb.keys.get(b));
+    }
+
+    @Test
+    void aSavedStockSteveOrAlexIsNotCarriedIn() {
+        // the TEOF modpack shipped futura3d-client.properties with model=builtin:misc/2_steve
+        Client ca = connect(a);
+        ca.send(new Message.Select("builtin:misc/2_steve", null, true));
+        deliver();
+        assertNull(ca.keys.get(a), "his own skin, not YSM's Steve");
+        // picked in the picker it is taken, and kept on later joins
+        ca.send(new Message.Select("builtin:misc/2_steve", null));
+        deliver();
+        assertEquals("builtin:misc/2_steve", ca.keys.get(a));
+        server.leave(a);
+        clients.remove(a);
+        ca = connect(a);
+        assertEquals("builtin:misc/2_steve", server.stateOf(a).key);
+
+        // switched off: the saved Steve is taken like any other choice
+        ModelServer.Settings settings = new ModelServer.Settings();
+        settings.resetStockSteveAlex = false;
+        server = newServer(settings);
+        server.loadNow();
         Client cb = connect(b);
         cb.send(new Message.Select("builtin:misc/1_alex", null, true));
         deliver();
         assertEquals("builtin:misc/1_alex", cb.keys.get(b));
+    }
+
+    @Test
+    void aRecordStuckOnTheStockSteveGetsHisSkinBackOnce() throws IOException {
+        // saved by an older server from the modpack's file: Steve, chosen, never picked here
+        java.nio.file.Files.createDirectories(tmp.resolve("players"));
+        java.nio.file.Files.write(
+            tmp.resolve("players/" + a + ".json"),
+            "{\"builtin\": \"misc/2_steve\", \"chosen\": true, \"forced\": false, \"grants\": []}"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.nio.file.Files.write(
+            tmp.resolve("players/" + b + ".json"),
+            "{\"builtin\": \"wine_fox/18_wedding\", \"chosen\": true}"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Client ca = connect(a);
+        Client cb = connect(b);
+        assertNull(server.stateOf(a).key, "Steve not picked here: back to his own skin");
+        assertTrue(ca.keys.containsKey(a));
+        assertNull(ca.keys.get(a));
+        assertEquals("builtin:wine_fox/18_wedding", cb.keys.get(b), "other models are left alone");
+        String saved = new String(
+            java.nio.file.Files.readAllBytes(tmp.resolve("players/" + a + ".json")),
+            java.nio.charset.StandardCharsets.UTF_8);
+        assertFalse(saved.contains("misc/2_steve"), saved);
+
+        // an operator's Steve is kept
+        assertDoesNotThrowCommand(() -> server.set(a, "builtin:misc/2_steve", null));
+        server.leave(a);
+        clients.remove(a);
+        connect(a);
+        assertEquals("builtin:misc/2_steve", server.stateOf(a).key);
+    }
+
+    private interface Command {
+
+        Object run() throws ModelServer.CommandError;
+    }
+
+    private static void assertDoesNotThrowCommand(Command c) {
+        try {
+            c.run();
+        } catch (ModelServer.CommandError e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    @Test
+    void skinsReachEveryClientTheirOwnIncluded() {
+        String url = "https://textures.minecraft.net/texture/0123456789abcdef0123456789abcdef";
+        List<String> looked = new ArrayList<>();
+        server.setSkinLookup(new SkinLookup(u -> {
+            looked.add(u);
+            if (u.contains("/users/profiles/minecraft/Premium")) {
+                return "{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"Premium\"}";
+            }
+            if (u.contains("/session/minecraft/profile/")) {
+                String tex = "{\"textures\":{\"SKIN\":{\"url\":\"" + url.replace("https", "http")
+                    + "\",\"metadata\":{\"model\":\"slim\"}}}}";
+                return "{\"properties\":[{\"name\":\"textures\",\"value\":\"" + java.util.Base64.getEncoder()
+                    .encodeToString(tex.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + "\"}]}";
+            }
+            return null; // no such premium account
+        }), Runnable::run);
+        Client ca = new Client(a);
+        Map<UUID, String> skinsA = ca.skins;
+        clients.put(a, ca);
+        server.join(a, "Premium", null);
+        ca.session.start();
+        deliver();
+        server.tick();
+        deliver();
+        assertEquals("slim " + url, skinsA.get(a), "his own skin, looked up by name");
+
+        // a pirate without a premium name: no skin (Steve), told too
+        Client cb = new Client(b);
+        clients.put(b, cb);
+        server.join(b, "Pirata_123", null);
+        cb.session.start();
+        deliver();
+        server.tick();
+        deliver();
+        assertEquals("none", skinsA.get(b));
+        assertEquals("slim " + url, cb.skins.get(a), "a client that joins later hears the others' skins");
+        assertEquals(3, looked.size(), "Premium: name then profile; Pirata_123: name only");
+
+        // a profile with textures (proxy forwarding, a skin plugin) needs no lookup; a name looked up is cached
+        UUID c = new UUID(7, 7);
+        String tex = "{\"textures\":{\"SKIN\":{\"url\":\"" + url + "\"}}}";
+        server.join(
+            c,
+            "Whatever",
+            java.util.Base64.getEncoder()
+                .encodeToString(tex.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        deliver();
+        assertEquals(url, skinsA.get(c));
+        server.leave(b);
+        server.join(b, "Pirata_123", null);
+        server.tick();
+        deliver();
+        assertEquals(3, looked.size(), "cached");
+        server.leave(c);
+        assertNull(server.skinOf(c));
     }
 
     @Test

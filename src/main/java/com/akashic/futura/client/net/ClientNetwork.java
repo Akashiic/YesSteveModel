@@ -344,6 +344,7 @@ public final class ClientNetwork implements ClientSession.Listener, ClientSessio
                 ModelRegistry.INSTANCE.clearServerModels();
                 ModelRegistry.INSTANCE.clearAccess();
                 ModelSelection.INSTANCE.clearRemote();
+                com.akashic.futura.client.PlayerSkins.INSTANCE.clearServerSkins();
             });
             Futura3D.LOG.info("Left the model server ({})", status());
         }
@@ -517,6 +518,11 @@ public final class ClientNetwork implements ClientSession.Listener, ClientSessio
             remoteRoaming.forget(player); // his variables belonged to the old model
         }
         contract("state", () -> ModelSelection.INSTANCE.select(player, key, texture));
+    }
+
+    @Override
+    public void skin(UUID player, String url, boolean slim) {
+        contract("skin", () -> com.akashic.futura.client.PlayerSkins.INSTANCE.setServerSkin(player, url, slim));
     }
 
     @Override

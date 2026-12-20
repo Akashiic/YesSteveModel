@@ -27,6 +27,7 @@ import com.akashic.futura.client.render.GeometryRenderer;
 import com.akashic.futura.client.render.ModelTexture;
 import com.akashic.futura.geo.FacePartition;
 import com.akashic.futura.model.SkinImages;
+import com.akashic.futura.net.SkinTextures;
 import com.mojang.authlib.GameProfile;
 import com.mojang.authlib.minecraft.MinecraftProfileTexture;
 
@@ -36,10 +37,11 @@ import cpw.mods.fml.common.gameevent.TickEvent;
 /**
  * The default look of a player who chose no model: his own Minecraft skin on the Steve or Alex model (the built-in
  * {@code misc/2_steve} and {@code misc/1_alex}, YSM skeletons whose UVs follow the 64x64 skin layout), Alex when the
- * skin is slim. The skin texture comes from the player's profile ({@code textures} property, read without the network
- * like vanilla does); the image itself is downloaded here, because 1.7.10 crops what it downloads to the old 64x32
- * layout, and normalized by {@link SkinImages}. Without a skin (an offline-mode server without a skin plugin) the
- * player gets the Steve or Alex model with its own texture, chosen by UUID like Minecraft 1.8+.
+ * skin is slim. The skin comes from the server when it sends one (protocol 5: what the proxy or a skin plugin gave it,
+ * or the premium skin of the player's name), else from the player's profile ({@code textures} property, read without
+ * the network like vanilla does); the image itself is downloaded here, because 1.7.10 crops what it downloads to the
+ * old 64x32 layout, and normalized by {@link SkinImages}. Without a skin the player is drawn with Minecraft's Steve
+ * skin on the Steve model, as vanilla draws him; a download that failed is tried again a few times.
  */
 public final class PlayerSkins {
 
@@ -52,8 +54,19 @@ public final class PlayerSkins {
     /** Entries of players not drawn for this long are freed. */
     private static final long FORGET_MS = 60_000;
     private static final int MAX_SKIN_BYTES = 1 << 20;
+    /** Failed skins are tried again this often, at most {@link #MAX_ATTEMPTS} times in all. */
+    private static final long RETRY_MS = 20_000;
+    private static final int MAX_ATTEMPTS = 4;
+    private static final ResourceLocation STEVE_SKIN = new ResourceLocation("textures/entity/steve.png");
+
+    /** Minecraft's Steve skin, normalized (null until read, or if the resource packs lack it). */
+    private static volatile BufferedImage steveSkin;
+    private static volatile boolean steveRead;
 
     private final Map<UUID, Entry> entries = new HashMap<>();
+    /** Skins the server sent (protocol 5), by player; {@link #NONE} when it has none for him. */
+    private final Map<UUID, SkinTextures.Skin> serverSkins = new HashMap<>();
+    private static final SkinTextures.Skin NONE = new SkinTextures.Skin("", false);
     private ExecutorService worker;
     /** Set by the harness for comparisons; null follows {@code own_skin_default} in the client options. */
     private Boolean override;
@@ -62,19 +75,34 @@ public final class PlayerSkins {
     private static final class Entry {
 
         final UUID player;
-        /** Set by the worker: whether the skin is slim, and its normalized 64x64 image (null: no skin). */
+        final GameProfile profile;
+        final boolean local;
+        /** Set by the worker: whether the skin is slim, and its normalized 64x64 image (null: not read yet). */
         volatile boolean resolved;
         volatile boolean slim;
         volatile BufferedImage image;
+        /** The URL the image came from (null: Steve, or none yet), and whether the last try failed. */
+        volatile String source;
+        volatile boolean failed;
+        /** Render thread only: tries so far and when the next one may run. */
+        int attempts;
+        long retryAt;
         /** Render thread only: the uploaded skin and the renderer for the model it was baked against. */
         ModelTexture texture;
+        BufferedImage textureOf;
         ClientModel bakedFor;
+        BufferedImage bakedOf;
         GeometryRenderer renderer;
         long lastSeen;
 
-        Entry(UUID player) {
+        Entry(UUID player, GameProfile profile, boolean local) {
             this.player = player;
-            this.slim = SkinImages.defaultSlim(player);
+            this.profile = profile;
+            this.local = local;
+            // Steve until his own skin is read, so the model's own texture never shows meanwhile
+            BufferedImage steve = steveSkin;
+            this.image = steve;
+            this.slim = steve == null && SkinImages.defaultSlim(player);
         }
 
         void release() {
@@ -82,11 +110,13 @@ public final class PlayerSkins {
                 texture.release();
                 texture = null;
             }
+            textureOf = null;
             if (renderer != null) {
                 renderer.delete();
                 renderer = null;
             }
             bakedFor = null;
+            bakedOf = null;
         }
     }
 
@@ -124,8 +154,12 @@ public final class PlayerSkins {
         if (image == null) {
             return null;
         }
-        if (e.texture == null) {
+        if (e.texture == null || e.textureOf != image) {
+            if (e.texture != null) {
+                e.texture.release();
+            }
             e.texture = new ModelTexture(image);
+            e.textureOf = image;
         }
         return e.texture.location();
     }
@@ -137,7 +171,7 @@ public final class PlayerSkins {
         if (image == null) {
             return null;
         }
-        if (e.renderer == null || e.bakedFor != model) {
+        if (e.renderer == null || e.bakedFor != model || e.bakedOf != image) {
             if (e.renderer != null) {
                 e.renderer.delete();
             }
@@ -145,6 +179,7 @@ public final class PlayerSkins {
                 .bake(model.loaded.main, FacePartition.Alpha.of(image), model.loaded.manifest.properties.forceCulling);
             e.renderer = new GeometryRenderer(model.loaded.main, baked);
             e.bakedFor = model;
+            e.bakedOf = image;
         }
         return e.renderer;
     }
@@ -153,15 +188,35 @@ public final class PlayerSkins {
         UUID id = player.getUniqueID();
         Entry e = entries.get(id);
         if (e == null) {
-            e = new Entry(id);
+            steve(); // read once, here: a new entry shows Steve until his skin is read
+            e = new Entry(id, player.getGameProfile(), player == Minecraft.getMinecraft().thePlayer);
             entries.put(id, e);
-            resolve(e, player.getGameProfile(), player == Minecraft.getMinecraft().thePlayer);
+            resolve(e);
         }
         e.lastSeen = System.currentTimeMillis();
         return e;
     }
 
-    private void resolve(Entry e, GameProfile profile, boolean local) {
+    /**
+     * The skin the server knows for a player (protocol 5; {@code url} null: it has none). It wins over the profile's:
+     * it is what the proxy or a skin plugin gave him, the one other players see. Render thread.
+     */
+    public void setServerSkin(UUID player, String url, boolean slim) {
+        SkinTextures.Skin skin = url == null || !SkinTextures.trusted(url) ? NONE : new SkinTextures.Skin(url, slim);
+        SkinTextures.Skin before = serverSkins.put(player, skin);
+        Entry e = entries.get(player);
+        if (e != null && !skin.equals(before) && (skin != NONE || e.failed)) {
+            e.attempts = 0;
+            resolve(e);
+        }
+    }
+
+    /** Forgets what the server said (leaving it): the next server says again. */
+    public void clearServerSkins() {
+        serverSkins.clear();
+    }
+
+    private void resolve(Entry e) {
         if (worker == null) {
             worker = Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "futura3d skins");
@@ -170,20 +225,72 @@ public final class PlayerSkins {
                 return t;
             });
         }
+        e.attempts++;
+        e.retryAt = System.currentTimeMillis() + RETRY_MS * e.attempts;
+        SkinTextures.Skin fromServer = serverSkins.get(e.player);
         worker.execute(() -> {
+            String url = null;
+            boolean slim = false;
             try {
-                MinecraftProfileTexture skin = skinOf(profile, local);
-                if (skin == null) {
-                    return; // no skin: the model's own texture, Steve or Alex by UUID
+                if (fromServer != null && fromServer != NONE) {
+                    url = fromServer.url;
+                    slim = fromServer.slim;
+                } else {
+                    MinecraftProfileTexture skin = skinOf(e.profile, e.local);
+                    if (skin != null && skin.getUrl() != null) {
+                        url = skin.getUrl();
+                        slim = SkinImages.slim(skin.getMetadata("model"));
+                    }
                 }
-                e.slim = SkinImages.slim(skin.getMetadata("model"));
-                e.image = download(skin);
+                if (url == null) {
+                    // no skin anywhere: Minecraft's Steve, as vanilla draws him
+                    BufferedImage steve = steve();
+                    if (steve != null) {
+                        e.slim = false;
+                        e.image = steve;
+                    }
+                    e.source = null;
+                    e.failed = false;
+                    return;
+                }
+                if (url.equals(e.source) && e.image != null) {
+                    e.failed = false;
+                    return;
+                }
+                BufferedImage image = download(url, hash(url));
+                e.slim = slim;
+                e.image = image;
+                e.source = url;
+                e.failed = false;
             } catch (Exception ex) {
-                Futura3D.LOG.warn("Could not read the skin of {}: {}", profile.getName(), ex.toString());
+                e.failed = true;
+                Futura3D.LOG.warn("Could not read the skin of {}: {}", e.profile.getName(), ex.toString());
             } finally {
                 e.resolved = true;
             }
         });
+    }
+
+    /** The texture hash of a skin URL (its last part), for the cache file's name. */
+    private static String hash(String url) {
+        return url.substring(url.lastIndexOf('/') + 1);
+    }
+
+    /** Minecraft's own Steve skin from the resource packs, normalized (read once). */
+    private static synchronized BufferedImage steve() {
+        if (!steveRead) {
+            steveRead = true;
+            try (InputStream in = Minecraft.getMinecraft()
+                .getResourceManager()
+                .getResource(STEVE_SKIN)
+                .getInputStream()) {
+                BufferedImage image = ImageIO.read(in);
+                steveSkin = image == null ? null : normalized(image);
+            } catch (Exception ex) {
+                Futura3D.LOG.warn("Could not read Minecraft's Steve skin: {}", ex.toString());
+            }
+        }
+        return steveSkin;
     }
 
     private static MinecraftProfileTexture skinOf(GameProfile profile, boolean local) {
@@ -203,8 +310,7 @@ public final class PlayerSkins {
     }
 
     /** The skin image, from our cache ({@code futura3d/skins/<hash>.png}) or downloaded, normalized to 64x64. */
-    private static BufferedImage download(MinecraftProfileTexture skin) throws IOException {
-        String hash = skin.getHash();
+    private static BufferedImage download(String url, String hash) throws IOException {
         File dir = new File(Minecraft.getMinecraft().mcDataDir, "futura3d/skins");
         File cached = hash != null && hash.matches("[0-9a-fA-F]{8,128}") ? new File(dir, hash + ".png") : null;
         byte[] bytes = null;
@@ -212,7 +318,7 @@ public final class PlayerSkins {
             bytes = Files.readAllBytes(cached.toPath());
         }
         if (bytes == null) {
-            HttpURLConnection connection = (HttpURLConnection) new URL(skin.getUrl()).openConnection(
+            HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection(
                 Minecraft.getMinecraft()
                     .getProxy());
             connection.setConnectTimeout(10_000);
@@ -242,6 +348,10 @@ public final class PlayerSkins {
         if (image == null) {
             throw new IOException("not an image");
         }
+        return normalized(image);
+    }
+
+    private static BufferedImage normalized(BufferedImage image) throws IOException {
         int w = image.getWidth();
         int h = image.getHeight();
         int[] pixels = SkinImages.normalize(image.getRGB(0, 0, w, h, null, 0, w), w, h);
@@ -266,20 +376,24 @@ public final class PlayerSkins {
             if (now - e.lastSeen > FORGET_MS) {
                 e.release();
                 it.remove();
+            } else if (e.failed && e.attempts < MAX_ATTEMPTS && now >= e.retryAt) {
+                e.failed = false;
+                resolve(e); // the network or Mojang failed: try again
             }
         }
     }
 
     /**
      * Development (the render harness): gives a player a skin without his profile, or takes it away ({@code null}:
-     * no skin, the Steve/Alex model's own texture). The image must be 64x64 or 64x32.
+     * no skin, Minecraft's Steve skin). The image must be 64x64 or 64x32.
      */
     public void setTestSkin(EntityPlayer player, BufferedImage image, boolean slim) {
         Entry e = entry(player);
         e.release();
-        e.slim = image == null ? SkinImages.defaultSlim(player.getUniqueID()) : slim;
+        e.slim = image == null ? false : slim;
         if (image == null) {
-            e.image = null;
+            e.image = steve();
+            e.source = null;
             return;
         }
         int w = image.getWidth();

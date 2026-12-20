@@ -119,6 +119,12 @@ public final class ForgeModelServer implements ModelServer.Network, ModelServer.
                 }
             }
         }
+        s.skinByName = !"false".equalsIgnoreCase(
+            p.getProperty("skinByName", "true")
+                .trim());
+        s.resetStockSteveAlex = !"false".equalsIgnoreCase(
+            p.getProperty("resetStockSteveAlex", "true")
+                .trim());
         s.permissionCheckTicks = 20 * (int) number(p, "permissionCheckSeconds", s.permissionCheckTicks / 20, 1, 3600);
         // Missing keys (a file from an older version, or none) are written with their defaults.
         Properties defaults = new Properties();
@@ -132,6 +138,8 @@ public final class ForgeModelServer implements ModelServer.Network, ModelServer.
         defaults.setProperty("maxCubes", String.valueOf(s.limits.maxCubes));
         defaults.setProperty("requirePermission", String.valueOf(s.requirePermission));
         defaults.setProperty("freeModels", String.join(",", s.freeModels));
+        defaults.setProperty("skinByName", String.valueOf(s.skinByName));
+        defaults.setProperty("resetStockSteveAlex", String.valueOf(s.resetStockSteveAlex));
         defaults.setProperty("permissionCheckSeconds", String.valueOf(s.permissionCheckTicks / 20));
         boolean missing = false;
         for (String key : defaults.stringPropertyNames()) {
@@ -149,7 +157,11 @@ public final class ForgeModelServer implements ModelServer.Network, ModelServer.
                     "3D Futura Engine server: model transfer, limits and permissions (a reload reads models again)."
                         + " requirePermission: every model needs futura3d.playermodel.<model>"
                         + " (built-in: futura3d.playermodel.builtin.<folder with . for />), a grant, or to be in"
-                        + " freeModels (builtin:<folder> keys or model names); the player's own skin never needs one.");
+                        + " freeModels (builtin:<folder> keys or model names); the player's own skin never needs one."
+                        + " skinByName: a player whose profile has no skin (offline mode, no skin plugin) gets the"
+                        + " skin of the premium account with his name, from Mojang. resetStockSteveAlex: the"
+                        + " built-in Steve/Alex (YSM's textures) is not taken from a client's saved file, and a"
+                        + " player who has it without picking it here gets his own skin back once.");
             } catch (IOException e) {
                 Futura3D.LOG.warn("Could not write {}", file, e);
             }
@@ -250,8 +262,23 @@ public final class ForgeModelServer implements ModelServer.Network, ModelServer.
         @SubscribeEvent
         public void onLogin(PlayerEvent.PlayerLoggedInEvent event) {
             if (current != null && event.player instanceof EntityPlayerMP) {
-                current.server.join(event.player.getUniqueID());
+                current.server.join(
+                    event.player.getUniqueID(),
+                    event.player.getCommandSenderName(),
+                    texturesOf(event.player.getGameProfile()));
             }
+        }
+
+        /** The profile's {@code textures} property (Bungee/Velocity forwarding, a skin plugin), or null. */
+        private static String texturesOf(com.mojang.authlib.GameProfile profile) {
+            if (profile == null) {
+                return null;
+            }
+            for (com.mojang.authlib.properties.Property p : profile.getProperties()
+                .get("textures")) {
+                return p.getValue();
+            }
+            return null;
         }
 
         @SubscribeEvent

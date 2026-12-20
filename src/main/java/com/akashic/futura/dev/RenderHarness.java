@@ -522,7 +522,7 @@ public final class RenderHarness {
             view(2, 0);
             atShot = () -> report(
                 "no skin: model " + PlayerModels.INSTANCE.keyOf(Minecraft.getMinecraft().thePlayer)
-                    + " with its own texture");
+                    + " with Minecraft's Steve skin");
         });
         step("skin-end", () -> {
             PlayerModels.INSTANCE.use("default");
