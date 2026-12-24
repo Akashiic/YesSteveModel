@@ -205,8 +205,9 @@ final class PlayerInputsAdapter {
     }
 
     /**
-     * The 1.13+ poses: Akashic Player Backport's when it is installed (it also gives the hitbox and movement, and syncs
-     * other players' poses), else swimming by the vanilla rule (sprinting with the eyes under water).
+     * The 1.13+ poses: those of Et Futurum Chrono or Akashic Player Backport when one is installed (it also gives the
+     * hitbox and movement, and syncs other players' poses), else swimming by the vanilla rule (sprinting with the eyes
+     * under water).
      */
     private static void swimAndCrawl(PlayerSnapshot s, AbstractClientPlayer p) {
         if (PoseBridge.present()) {

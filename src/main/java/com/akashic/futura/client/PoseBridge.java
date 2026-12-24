@@ -7,9 +7,11 @@ import net.minecraft.entity.player.EntityPlayer;
 import com.akashic.futura.Futura3D;
 
 /**
- * The pose Akashic Player Backport ({@code akashicplayer}) gives a player: it backports the 1.13+ swimming and crawling
- * poses (hitbox, movement, server sync) and draws them on the vanilla biped, which a player model replaces. Read by
- * reflection ({@code PoseController.getControlledPose}), so neither mod needs the other.
+ * The pose Et Futurum Chrono ({@code etfuturum}) gives a player: it backports the 1.13+ swimming and crawling poses
+ * (hitbox, movement, server sync) and draws them on the vanilla biped, which a player model replaces. Akashic Player
+ * Backport ({@code akashicplayer}) did the same before; where it is still installed Chrono leaves the poses to it. Both
+ * are read by reflection ({@code PlayerPoseAPI.getPose}, {@code PoseController.getControlledPose}), so no mod needs the
+ * other.
  */
 final class PoseBridge {
 
@@ -20,38 +22,36 @@ final class PoseBridge {
     }
 
     private static boolean resolved;
-    private static Method getControlledPose;
+    /** Static, takes the player; the pose it returns is named by {@code toString}. */
+    private static Method getPose;
 
     private PoseBridge() {}
 
-    /** Whether the backport mod is there (its pose then decides swimming and crawling). */
+    /** Whether one of the mods is there (its pose then decides swimming and crawling). */
     static boolean present() {
         resolve();
-        return getControlledPose != null;
+        return getPose != null;
     }
 
     static Pose pose(EntityPlayer player) {
         resolve();
-        if (getControlledPose == null) {
+        if (getPose == null) {
             return Pose.NONE;
         }
         try {
-            Object pose = getControlledPose.invoke(null, player);
-            if (pose instanceof Enum) {
-                String name = ((Enum<?>) pose).name();
-                if ("SWIMMING".equals(name)) {
-                    return Pose.SWIMMING;
-                }
-                if ("CRAWLING".equals(name)) {
-                    return Pose.CRAWLING;
-                }
-            }
-            return Pose.NONE;
+            return byName(String.valueOf(getPose.invoke(null, player)));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            Futura3D.LOG.warn("Akashic Player Backport's pose is unreadable; swimming falls back to our own rule", e);
-            getControlledPose = null;
+            Futura3D.LOG.warn("The player's pose is unreadable; swimming falls back to our own rule", e);
+            getPose = null;
             return Pose.NONE;
         }
+    }
+
+    static Pose byName(String name) {
+        if ("SWIMMING".equals(name)) {
+            return Pose.SWIMMING;
+        }
+        return "CRAWLING".equals(name) ? Pose.CRAWLING : Pose.NONE;
     }
 
     private static void resolve() {
@@ -59,15 +59,39 @@ final class PoseBridge {
             return;
         }
         resolved = true;
+        getPose = find(
+            "Akashic Player Backport",
+            "dev.akashic.playerbackport.pose.PoseController",
+            "getControlledPose");
+        if (getPose == null) {
+            getPose = find("Et Futurum Chrono", "ganymedes01.etfuturum.api.PlayerPoseAPI", "getPose");
+        }
+    }
+
+    /** Null if the mod is not installed or, where it can tell, has its poses turned off. */
+    private static Method find(String mod, String className, String method) {
         try {
-            Class<?> controller = Class
-                .forName("dev.akashic.playerbackport.pose.PoseController", true, PoseBridge.class.getClassLoader());
-            getControlledPose = controller.getMethod("getControlledPose", EntityPlayer.class);
-            Futura3D.LOG.info("Akashic Player Backport found: its swimming and crawling poses drive the player models");
+            Class<?> type = Class.forName(className, true, PoseBridge.class.getClassLoader());
+            Method found = type.getMethod(method, EntityPlayer.class);
+            if (!isEnabled(type)) {
+                return null;
+            }
+            Futura3D.LOG.info("{} found: its swimming and crawling poses drive the player models", mod);
+            return found;
         } catch (ClassNotFoundException e) {
-            // not installed: our own swimming rule
+            return null;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            Futura3D.LOG.warn("Akashic Player Backport is present but its poses are unreachable", e);
+            Futura3D.LOG.warn("{} is present but its poses are unreachable", mod, e);
+            return null;
+        }
+    }
+
+    private static boolean isEnabled(Class<?> type) throws ReflectiveOperationException {
+        try {
+            return (Boolean) type.getMethod("isEnabled")
+                .invoke(null);
+        } catch (NoSuchMethodException e) {
+            return true;
         }
     }
 }
