@@ -1127,11 +1127,16 @@ existia aqui e nunca ligava (o 1.7.10 não tem pose de nado).
 * `client/PoseBridge`: com o backport instalado, a pose dele (`PoseController.getControlledPose`, por reflexão: nenhum
   dos dois mods depende do outro) liga `swim` (pose `SWIMMING`) e o rastejar (`CRAWLING`, os estados `climb`/`climbing`
   do YSM, que no 1.20 são o rastejar). Vale para os outros jogadores também (o backport sincroniza as poses).
-* Sem o backport: `anim/SwimState` (puro, testado), a regra do 1.13+ (`Player.updateSwimming`, a mesma do
+* O Et Futurum Chrono faz o mesmo e substitui o backport: sem o backport, a `PoseBridge` lê
+  `ganymedes01.etfuturum.api.PlayerPoseAPI.getPose` (nomes `SWIMMING` e `CRAWLING`), se `isEnabled()` for verdadeiro.
+  Com os dois instalados, o Chrono deixa as poses para o backport.
+* Sem nenhum dos dois: `anim/SwimState` (puro, testado), a regra do 1.13+ (`Player.updateSwimming`, a mesma do
   `SwimmingDecision` do backport): correndo com os olhos debaixo d'água começa, e dura enquanto corre na água.
 * O corpo não é girado aqui: no upstream o `swim` é animação do modelo (o renderizador do YSM não aplica a inclinação
   do `PlayerRenderer`).
 * Harness `only swim`: um jogador remoto correndo numa piscina fica em `swim`; parado na água, `swim_stand`.
+
+**A checar** no TEOF com o Et Futurum Chrono no lugar do backport: o mesmo da lista abaixo.
 
 **A checar** no jogo com o backport alpha.29: nado e rastejar no próprio jogador e nos outros, câmera em primeira
 pessoa durante o nado (o backport baixa a câmera; o nosso `ViewCamera` usa a altura do modelo).
